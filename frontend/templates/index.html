@@ -1763,8 +1763,17 @@
 
         try {
           // Force echo cancellation so Thine doesn't hear itself talking
+          // 🚨 STRICT ECHO CANCELLATION 🚨
           micStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true }
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+              // Advanced Chrome/Edge filters to kill background noise:
+              googEchoCancellation: true,
+              googNoiseSuppression: true,
+              googAutoGainControl: true
+            }
           });
 
           const source = audioCtx.createMediaStreamSource(micStream);
@@ -1781,13 +1790,27 @@
           scriptProcessor.onaudioprocess = (e) => {
             if (wsVoice && wsVoice.readyState === WebSocket.OPEN) {
               const float32Array = e.inputBuffer.getChannelData(0);
+
+              // 🚨 THE PROPER NOISE GATE 🚨
+              let sum = 0;
+              for (let i = 0; i < float32Array.length; i++) {
+                sum += float32Array[i] * float32Array[i];
+              }
+              let volume = Math.sqrt(sum / float32Array.length);
+
+              // If it is just background static, send PURE DIGITAL SILENCE
+              // This stops audio corruption without dropping packets!
+              if (volume < 0.03) {
+                float32Array.fill(0);
+              }
+
+              // Encode and send
               const int16Array = new Int16Array(float32Array.length);
               for (let i = 0; i < float32Array.length; i++) {
                 let s = Math.max(-1, Math.min(1, float32Array[i]));
                 int16Array[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
               }
 
-              // Fast PCM16 to Base64 encode
               const bytes = new Uint8Array(int16Array.buffer);
               let binary = '';
               for (let i = 0; i < bytes.byteLength; i++) {
@@ -1853,6 +1876,38 @@
       wsVoice.onclose = () => {
         if (wsVoice) toggleVoice(); // Cleanup if the backend drops the connection
       };
+    }
+
+    // ── ONBOARDING SETUP ──
+    async function initOnboarding() {
+      if (!API_KEY) return;
+      try {
+        // 1. Fetch the 8 questions from the backend
+        const qData = await get('/api/onboarding/questions');
+        obQuestions = qData.questions || [];
+
+        // 2. Fetch the user's progress (which ones are already answered?)
+        const st = await get('/api/onboarding/status');
+        obAnswered = new Set(st.answered_ids || []);
+
+        // 3. If they finished all 8, show the "Done" screen
+        if (st.completed) {
+          document.getElementById('ob-questions').style.display = 'none';
+          document.getElementById('ob-done').classList.add('show');
+          return;
+        }
+
+        // 4. Find the first unanswered question and show it
+        obIndex = obQuestions.findIndex(q => !obAnswered.has(q.id));
+        if (obIndex < 0) obIndex = 0;
+
+        document.getElementById('ob-questions').style.display = 'block';
+        document.getElementById('ob-done').classList.remove('show');
+
+        showOnboardQuestion();
+      } catch (err) {
+        console.error("❌ Failed to load onboarding:", err);
+      }
     }
 
     function showOnboardQuestion() {

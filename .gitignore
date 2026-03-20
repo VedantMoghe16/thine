@@ -3,3 +3,6 @@
 backend/token.json
 backend/.google_tokens.json
 backend/memory_store/
+backend/__pycache__/
+*.pyc
+backend/saanvi_chat.txt
